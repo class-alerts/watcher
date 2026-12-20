@@ -136,8 +136,13 @@ def key(c):
 
 
 def check():
-    state = json.loads(STATE_FILE.read_text()) if STATE_FILE.exists() else {}
+    raw = json.loads(STATE_FILE.read_text()) if STATE_FILE.exists() else {}
+    if "classes" not in raw:          # older state format held only the class map
+        raw = {"classes": raw, "alerts": [], "since": None}
+    state = raw["classes"]
+    alert_log = raw.get("alerts", [])
     now = dt.datetime.now(TZ)
+    since = raw.get("since") or now.isoformat()
     classes = scrape()
     new_state = {}
     alerts = 0
@@ -158,11 +163,15 @@ def check():
                     + ". Tap to book")
             notify(title, body)
             alerts += 1
-    STATE_FILE.write_text(json.dumps(new_state, indent=1))
+            alert_log.append(now.isoformat())
+    STATE_FILE.write_text(json.dumps({"classes": new_state, "alerts": alert_log, "since": since}, indent=1))
     if not new_state:
         print("WARNING: no classes parsed - the page layout may have changed", flush=True)
     full = sum(1 for v in new_state.values() if v == 0)
-    print(f"{now:%Y-%m-%d %H:%M:%S} checked {len(new_state)} classes, {full} full, {alerts} alert(s)", flush=True)
+    week_ago = (now - dt.timedelta(days=7)).isoformat()
+    last7 = sum(1 for a in alert_log if a >= week_ago)
+    print(f"{now:%Y-%m-%d %H:%M:%S} checked {len(new_state)} classes, {full} full, {alerts} alert(s) | "
+          f"TALLY: {len(alert_log)} alerts since {since[:10]}, {last7} in the last 7 days", flush=True)
 
 
 def main():
