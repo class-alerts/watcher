@@ -3,6 +3,9 @@ on:
   schedule:
     - cron: "*/15 * * * *"   # GitHub starts a run roughly every 15 min (often a few min late)
   workflow_dispatch: {}        # lets you start a run by hand from the Actions tab
+permissions:
+  contents: read
+  actions: write
 concurrency:
   group: watcher
   cancel-in-progress: false
@@ -37,3 +40,8 @@ jobs:
         with:
           path: state.json
           key: state-${{ github.run_id }}
+      - name: Start the next run
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run watch.yml --repo ${{ github.repository }} --ref main
