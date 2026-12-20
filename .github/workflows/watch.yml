@@ -1,0 +1,39 @@
+name: class-alerts
+on:
+  schedule:
+    - cron: "*/15 * * * *"   # GitHub starts a run roughly every 15 min (often a few min late)
+  workflow_dispatch: {}        # lets you start a run by hand from the Actions tab
+concurrency:
+  group: watcher
+  cancel-in-progress: false
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Playwright
+        run: |
+          pip install playwright
+          python -m playwright install --with-deps chromium
+      - name: Restore last state
+        uses: actions/cache/restore@v4
+        with:
+          path: state.json
+          key: state-${{ github.run_id }}
+          restore-keys: state-
+      - name: Watch for ~14 minutes (checks every 2 min)
+        env:
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          STUDIO_URL: ${{ secrets.STUDIO_URL }}
+          WATCH_JSON: ${{ secrets.WATCH_JSON }}
+        run: python watcher.py --minutes 14
+      - name: Save state
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: state.json
+          key: state-${{ github.run_id }}

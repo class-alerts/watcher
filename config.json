@@ -1,0 +1,8 @@
+{
+  "ntfy_topic": "set-in-NTFY_TOPIC-secret",
+  "url": "set-in-STUDIO_URL-secret",
+  "days_ahead": 7,
+  "check_every_seconds": 120,
+  "min_minutes_before_class": 45,
+  "watch": []
+}
