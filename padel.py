@@ -2,20 +2,19 @@
 """
 Padel clinic watcher.
 
-Reads the public "On This Week" schedule on padel.haus (no login) and sends a
-push notification when a matching clinic goes from "0 spots left" to having a spot.
+Reads each clinic's public page on bookings.padel.haus (no login). Every page lists
+upcoming sessions marked "full" or "open". When a session in your time windows flips
+from full to open, it sends a push notification.
 
 All personal settings come from one environment variable (a GitHub secret),
 PADEL_CONFIG, so nothing about who is watching appears in the public repo:
 
 {
   "ntfy_topic": "your-private-topic",
-  "locations": ["WILLIAMSBURG", "GREENPOINT"],     # tab names on padel.haus
-  "title_regex": "High Beginner",                 # which clinics
-  "types": ["Clinic"],                            # Clinic / Special Programs
+  "programs": [{"location": "Williamsburg", "url": "https://bookings.padel.haus/programs/..."},
+               {"location": "Greenpoint",   "url": "https://bookings.padel.haus/programs/..."}],
   "windows": [{"days": ["Sat", "Sun"]},
-              {"days": ["Mon", "Tue", "Wed", "Thu"], "from": "18:00"}],
-  "days_ahead": 14
+              {"days": ["Mon", "Tue", "Wed", "Thu"], "from": "18:00"}]
 }
 
 Usage: python3 padel.py --minutes 14   |   --once   |   --test
@@ -33,100 +32,70 @@ from zoneinfo import ZoneInfo
 HERE = Path(__file__).resolve().parent
 STATE_FILE = HERE / "padel_state.json"
 TZ = ZoneInfo("America/New_York")
-SITE = "https://www.padel.haus/"
 INTERVAL = 180
 MIN_LEAD_MIN = 30
 
 CFG = json.loads(os.environ.get("PADEL_CONFIG") or "{}")
 TOPIC = CFG.get("ntfy_topic", "")
-LOCATIONS = CFG.get("locations", [])
-TITLE_RE = re.compile(CFG.get("title_regex", "."), re.I)
-TYPES = [t.lower() for t in CFG.get("types", ["Clinic"])]
+PROGRAMS = CFG.get("programs", [])
 WINDOWS = CFG.get("windows", [])
-DAYS_AHEAD = int(CFG.get("days_ahead", 14))
 
-TIME_RE = re.compile(r"(\d{1,2}:\d{2} [AP]M)\s*-\s*(\d{1,2}:\d{2} [AP]M)")
-SPOTS_RE = re.compile(r"(\d+)\s+spots?\s+left", re.I)
+DATE_RE = re.compile(r"^(Mon|Tue|Wed|Thu|Fri|Sat|Sun), ([A-Z][a-z]{2}) (\d{1,2})$")
+TIME_RE = re.compile(r"^(\d{1,2}:\d{2} [AP]M)\s*-\s*(\d{1,2}:\d{2} [AP]M)$")
+STATUS = {"open", "full"}
 
 
 def log(msg):
     print(f"{dt.datetime.now(TZ):%Y-%m-%d %H:%M:%S} [padel] {msg}", flush=True)
 
 
-def wanted(c):
-    if c["type"].lower() not in TYPES or not TITLE_RE.search(c["title"]):
-        return False
+def in_window(start):
     if not WINDOWS:
         return True
-    dow, hhmm = c["start"].strftime("%a"), c["start"].strftime("%H:%M")
+    dow, hhmm = start.strftime("%a"), start.strftime("%H:%M")
     return any(dow in w.get("days", [dow]) and w.get("from", "00:00") <= hhmm <= w.get("to", "23:59")
                for w in WINDOWS)
 
 
-def parse_row(text, day):
-    """One schedule row's text -> class dict (or None)."""
-    t = TIME_RE.search(text)
-    if not t:
-        return None
+def parse_sessions(text, today=None):
+    """Page text -> list of (start datetime, 'open'|'full')."""
+    today = today or dt.datetime.now(TZ).date()
     lines = [l.strip() for l in text.splitlines() if l.strip()]
-    start = dt.datetime.strptime(f"{day} {t.group(1)}", "%Y-%m-%d %I:%M %p").replace(tzinfo=TZ)
-    s = SPOTS_RE.search(text)
-    spots = int(s.group(1)) if s else (0 if re.search(r"\bfull\b|waitlist", text, re.I) else None)
-    ctype = next((l for l in lines if l.lower() in ("clinic", "special programs", "special program",
-                                                     "corporate / private event")), "")
-    return {"start": start, "spots": spots, "type": ctype}
-
-
-def scrape_location(page, loc):
-    """Click a location tab and read DAYS_AHEAD days of its schedule widget."""
-    page.get_by_role("tab", name=loc).click()
-    inner = (page.get_by_role("tabpanel", name=loc)
-             .frame_locator("iframe").first.frame_locator("iframe").first)
-    buttons = inner.get_by_role("button", name=re.compile(r"^\d{1,2}$"))
-    buttons.first.wait_for(timeout=30000)
     out = []
-    day = dt.datetime.now(TZ).date()
-    for i in range(min(buttons.count(), DAYS_AHEAD)):
-        b = buttons.nth(i)
-        n = int(b.inner_text().strip())
-        for _ in range(4):                      # align the button's number with a real date
-            if day.day == n:
-                break
-            day += dt.timedelta(days=1)
-        b.click()
-        inner.locator("table, :text('No clinics available')").first.wait_for(timeout=15000)
-        page.wait_for_timeout(1200)            # let the list re-render for the new date
-        rows = inner.locator("table tr")
-        for r in range(rows.count()):
-            row = rows.nth(r)
-            c = parse_row(row.inner_text(), day)
-            if not c:
-                continue
-            h = row.locator("h1")
-            c["title"] = h.first.inner_text().strip() if h.count() else ""
-            a = row.locator("a")
-            href = a.first.get_attribute("href") if a.count() else None
-            origin = row.evaluate("el => el.ownerDocument.location.origin")
-            c["url"] = (origin + href) if href and href.startswith("/") else (href or SITE)
-            c["location"] = loc.title()
-            out.append(c)
-        day += dt.timedelta(days=1)
+    for i, line in enumerate(lines):
+        d = DATE_RE.match(line)
+        if not d or i + 1 >= len(lines):
+            continue
+        t = TIME_RE.match(lines[i + 1])
+        if not t:
+            continue
+        status = next((l.lower() for l in lines[i + 2:i + 6] if l.lower() in STATUS), None)
+        if not status:
+            continue
+        month = dt.datetime.strptime(d.group(2), "%b").month
+        year = today.year + (1 if month < today.month else 0)
+        start = dt.datetime.strptime(f"{year}-{month}-{d.group(3)} {t.group(1)}",
+                                     "%Y-%m-%d %I:%M %p").replace(tzinfo=TZ)
+        out.append((start, status))
     return out
 
 
 def scrape():
+    """Returns {(location, url): [(start, status), ...]}; a failed page is left out."""
     from playwright.sync_api import sync_playwright
-    out = []
+    out = {}
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
-        page = browser.new_page(timezone_id="America/New_York", viewport={"width": 1280, "height": 1600})
-        page.goto(SITE, wait_until="domcontentloaded", timeout=60000)
-        page.get_by_role("tablist").first.scroll_into_view_if_needed(timeout=30000)
-        for loc in LOCATIONS:
+        page = browser.new_page(timezone_id="America/New_York")
+        for prog in PROGRAMS:
+            loc, url = prog.get("location", "Padel"), prog["url"]
             try:
-                out.extend(scrape_location(page, loc))
+                page.goto(url, wait_until="domcontentloaded", timeout=45000)
+                page.get_by_text("Event Dates").first.wait_for(timeout=30000)
+                page.wait_for_timeout(1500)
+                out[(loc, url)] = parse_sessions(page.inner_text("body"))
             except Exception as e:
-                log(f"{loc.title()}: read failed ({type(e).__name__})")
+                log(f"{loc}: read failed ({type(e).__name__})")
         browser.close()
     return out
 
@@ -138,49 +107,51 @@ def notify(title, body, url):
     urllib.request.urlopen(req, timeout=15).read()
 
 
-def key(c):
-    return f"{c['location']}|{c['start'].isoformat()}|{c['title']}"
-
-
 def check():
     state = json.loads(STATE_FILE.read_text()) if STATE_FILE.exists() else {}
-    prev, alerts_total = state.get("spots", {}), state.get("alerts", 0)
+    prev, alerts_total = state.get("status", {}), state.get("alerts", 0)
     now = dt.datetime.now(TZ)
-    classes = scrape()
-    cur, alerts, full = {}, 0, 0
-    for c in classes:
-        if c["spots"] is None or c["start"] <= now:
-            continue
-        k = key(c)
-        cur[k] = c["spots"]
-        if not wanted(c):
-            continue
-        full += c["spots"] == 0
-        lead_min = (c["start"] - now).total_seconds() / 60
-        if prev.get(k) == 0 and c["spots"] > 0 and lead_min >= MIN_LEAD_MIN:
-            when = c["start"].strftime("%a %b %-d, %-I:%M %p")
-            hrs = lead_min / 60
-            body = (f"{c['title']}: {c['spots']} spot{'s' if c['spots'] > 1 else ''} left. "
-                    f"Starts in {hrs:.1f} hrs"
-                    + (" (inside the 48-hr cancellation window)" if hrs < 48 else "")
-                    + ". Tap to book")
-            notify(f"Padel clinic open: {when}, {c['location']}", body, c["url"])
-            alerts += 1
-    if classes and not cur:
-        log("WARNING: rows found but none parsed - the page layout may have changed")
-    if not classes:
-        log("WARNING: no sessions read")
-    STATE_FILE.write_text(json.dumps({"spots": cur or prev, "alerts": alerts_total + alerts}, indent=1))
-    log(f"read {len(cur)} sessions, {full} matching clinics full, {alerts} alert(s) | "
-        f"TALLY: {alerts_total + alerts} padel alerts so far")
+    pages = scrape()
+    cur, alerts, full, watched = {}, 0, 0, 0
+    for (loc, url), sessions in pages.items():
+        if not sessions:
+            log(f"{loc}: page read but no dates found - the clinic link may have changed (new season?)")
+        for start, status in sessions:
+            if start <= now:
+                continue
+            k = f"{url}|{start.isoformat()}"
+            cur[k] = status
+            if not in_window(start):
+                continue
+            watched += 1
+            full += status == "full"
+            lead_min = (start - now).total_seconds() / 60
+            if prev.get(k) == "full" and status == "open" and lead_min >= MIN_LEAD_MIN:
+                hrs = lead_min / 60
+                body = (f"High Beginner clinic has a spot. Starts in {hrs:.1f} hrs"
+                        + (" (inside the 48-hr cancellation window)" if hrs < 48 else "")
+                        + ". Tap to book")
+                notify(f"Padel clinic open: {start:%a %b %-d, %-I:%M %p}, {loc}", body, url)
+                alerts += 1
+    # keep last-known status for pages that failed this round
+    read_urls = {u for (_, u) in pages}
+    for k, v in prev.items():
+        if k.split("|", 1)[0] not in read_urls:
+            cur.setdefault(k, v)
+    if not pages:
+        log("WARNING: no clinic pages read")
+        cur = prev
+    STATE_FILE.write_text(json.dumps({"status": cur, "alerts": alerts_total + alerts}, indent=1))
+    log(f"read {len(pages)} clinic pages, {watched} sessions in your times, {full} full, "
+        f"{alerts} alert(s) | TALLY: {alerts_total + alerts} padel alerts so far")
 
 
 def main():
-    if not TOPIC or not LOCATIONS:
+    if not TOPIC or not PROGRAMS:
         log("PADEL_CONFIG not set - skipping")
         return
     if "--test" in sys.argv:
-        notify("Padel watcher is set up", "You'll get a push like this when a full clinic opens up", SITE)
+        notify("Padel watcher is set up", "You'll get a push like this when a full clinic opens up", "https://bookings.padel.haus/")
         log("test notification sent")
         return
     if "--once" in sys.argv:

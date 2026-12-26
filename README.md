@@ -10,6 +10,6 @@ Runs on GitHub Actions. Personal settings are stored as repository secrets, neve
 
 ## Padel clinics (padel.py)
 
-Watches the public padel.haus schedule and pushes an alert when a full clinic ("0 spots left") opens up.
-Everything personal lives in one secret, `PADEL_CONFIG` (JSON: ntfy topic, locations, clinic filter, time windows).
+Reads each clinic's public page on bookings.padel.haus and pushes an alert when a session flips from "full" to "open".
+Everything personal lives in one secret, `PADEL_CONFIG` (JSON: ntfy topic, clinic page links, time windows).
 If that secret is missing, padel.py does nothing.
