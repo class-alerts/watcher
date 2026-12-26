@@ -25,20 +25,28 @@ jobs:
       - name: Restore last state
         uses: actions/cache/restore@v4
         with:
-          path: state.json
+          path: |
+            state.json
+            padel_state.json
           key: state-${{ github.run_id }}
           restore-keys: state-
-      - name: Watch for ~14 minutes (checks every 2 min)
+      - name: Watch for ~14 minutes (classes + padel, side by side)
         env:
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
           STUDIO_URL: ${{ secrets.STUDIO_URL }}
           WATCH_JSON: ${{ secrets.WATCH_JSON }}
-        run: python watcher.py --minutes 14
+          PADEL_CONFIG: ${{ secrets.PADEL_CONFIG }}
+        run: |
+          python padel.py --minutes 14 &
+          python watcher.py --minutes 14
+          wait
       - name: Save state
         if: always()
         uses: actions/cache/save@v4
         with:
-          path: state.json
+          path: |
+            state.json
+            padel_state.json
           key: state-${{ github.run_id }}
       - name: Start the next run
         if: always()
