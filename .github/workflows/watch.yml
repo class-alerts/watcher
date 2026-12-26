@@ -36,7 +36,9 @@ jobs:
           STUDIO_URL: ${{ secrets.STUDIO_URL }}
           WATCH_JSON: ${{ secrets.WATCH_JSON }}
           PADEL_CONFIG: ${{ secrets.PADEL_CONFIG }}
-        run: python watcher.py --minutes 14   # padel.py paused: bookings.padel.haus blocks automated visits
+        run: |
+          python padel.py --once --http || true   # one honest, identified request per page per run; stops if challenged
+          python watcher.py --minutes 14
       - name: Save state
         if: always()
         uses: actions/cache/save@v4

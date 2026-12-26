@@ -25,6 +25,7 @@ import os
 import re
 import sys
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -80,6 +81,40 @@ def parse_sessions(text, today=None):
     return out
 
 
+UA = "ClassAlertsWatcher/0.1 (personal clinic-alert test, about 4 requests/hour; +https://github.com/class-alerts/watcher)"
+
+
+def html_to_text(html):
+    import html as h
+    html = re.sub(r"(?is)<(script|style).*?</\1>", " ", html)
+    html = re.sub(r"(?i)<br\s*/?>|</(div|p|span|li|h\d|td|tr|a)>", "\n", html)
+    return h.unescape(re.sub(r"<[^>]+>", "", html))
+
+
+def scrape_http():
+    """One honest, clearly identified GET per clinic page. Stops if the site challenges it."""
+    out, challenged = {}, False
+    for prog in PROGRAMS:
+        loc, url = prog.get("location", "Padel"), prog["url"]
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "text/html"})
+            with urllib.request.urlopen(req, timeout=30) as r:
+                body, code = r.read().decode("utf-8", "replace"), r.status
+        except urllib.error.HTTPError as e:
+            body, code = e.read().decode("utf-8", "replace"), e.code
+        except Exception as e:
+            log(f"{loc}: request failed ({type(e).__name__})")
+            continue
+        if "Just a moment" in body or "challenge-platform" in body or code in (403, 429, 503):
+            log(f"{loc}: HTTP {code}, site challenged the request - respecting that, not retrying")
+            challenged = True
+            break
+        sessions = parse_sessions(html_to_text(body))
+        log(f"{loc}: HTTP {code}, allowed, {len(sessions)} session dates found in page")
+        out[(loc, url)] = sessions
+    return out, challenged
+
+
 def scrape():
     """Returns {(location, url): [(start, status), ...]}; a failed page is left out."""
     from playwright.sync_api import sync_playwright
@@ -116,7 +151,10 @@ def check():
     state = json.loads(STATE_FILE.read_text()) if STATE_FILE.exists() else {}
     prev, alerts_total = state.get("status", {}), state.get("alerts", 0)
     now = dt.datetime.now(TZ)
-    pages = scrape()
+    pages, challenged = scrape_http() if "--http" in sys.argv else (scrape(), False)
+    if challenged:
+        STATE_FILE.write_text(json.dumps({**state, "challenged_at": now.isoformat()}, indent=1))
+        return
     cur, alerts, full, watched = {}, 0, 0, 0
     for (loc, url), sessions in pages.items():
         if not sessions:
