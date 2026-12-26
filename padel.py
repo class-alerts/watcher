@@ -91,11 +91,16 @@ def scrape():
             loc, url = prog.get("location", "Padel"), prog["url"]
             try:
                 page.goto(url, wait_until="domcontentloaded", timeout=45000)
-                page.get_by_text("Event Dates").first.wait_for(timeout=30000)
+                page.get_by_text("Event Dates").first.wait_for(timeout=45000)
                 page.wait_for_timeout(1500)
                 out[(loc, url)] = parse_sessions(page.inner_text("body"))
             except Exception as e:
-                log(f"{loc}: read failed ({type(e).__name__})")
+                try:
+                    title = page.title()[:60]
+                    snippet = " ".join(page.inner_text("body").split())[:160]
+                except Exception:
+                    title, snippet = "?", "?"
+                log(f"{loc}: read failed ({type(e).__name__}) | page title: {title!r} | page starts: {snippet!r}")
         browser.close()
     return out
 
