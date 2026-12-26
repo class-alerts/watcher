@@ -2,7 +2,25 @@
   "ntfy_topic": "set-in-NTFY_TOPIC-secret",
   "url": "set-in-STUDIO_URL-secret",
   "days_ahead": 7,
-  "check_every_seconds": 120,
+  "check_every_seconds": 180,
   "min_minutes_before_class": 45,
-  "watch": []
+  "watch": [],
+  "track_studios": [
+    {
+      "name": "Greenpoint",
+      "url": "https://solidcore.co/studios/greenpoint"
+    },
+    {
+      "name": "Dumbo",
+      "url": "https://solidcore.co/studios/dumbo"
+    },
+    {
+      "name": "Chelsea",
+      "url": "https://solidcore.co/studios/chelsea"
+    },
+    {
+      "name": "Greenwich Village",
+      "url": "https://solidcore.co/studios/greenwich-village"
+    }
+  ]
 }
